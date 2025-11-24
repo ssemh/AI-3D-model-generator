@@ -379,6 +379,55 @@ def import_model(
         # Orijine taşı
         obj.location = (0, 0, 0)
         
+        # Material ekle (şeffaflık sorununu çözmek için)
+        if not obj.data.materials:
+            # Yeni material oluştur
+            mat = bpy.data.materials.new(name="AI_Model_Material")
+            mat.use_nodes = True
+            
+            # Material ayarları
+            mat.metallic = 0.5
+            mat.roughness = 0.5
+            mat.specular_intensity = 0.5
+            
+            # Shader node'larını ayarla
+            if mat.node_tree:
+                # Principled BSDF'yi bul
+                principled = None
+                for node in mat.node_tree.nodes:
+                    if node.type == 'BSDF_PRINCIPLED':
+                        principled = node
+                        break
+                
+                if principled:
+                    # Renk ayarla (beyaz)
+                    principled.inputs['Base Color'].default_value = (0.8, 0.8, 0.8, 1.0)
+                    # Şeffaflığı kapat
+                    principled.inputs['Alpha'].default_value = 1.0
+                    # Metallic ve Roughness
+                    principled.inputs['Metallic'].default_value = 0.3
+                    principled.inputs['Roughness'].default_value = 0.5
+            
+            # Material'i objeye ata
+            obj.data.materials.append(mat)
+            print(f"✅ Material eklendi: {mat.name}")
+        
+        # Objenin görünürlük ayarlarını kontrol et
+        obj.hide_set(False)
+        obj.hide_viewport = False
+        obj.hide_render = False
+        
+        # Viewport shading ayarlarını düzelt
+        for area in context.screen.areas:
+            if area.type == 'VIEW_3D':
+                for space in area.spaces:
+                    if space.type == 'VIEW_3D':
+                        # Solid shading mode'a geç
+                        space.shading.type = 'SOLID'
+                        # Color mode'u material olarak ayarla
+                        space.shading.color_type = 'MATERIAL'
+                        print("✅ Viewport shading SOLID moduna ayarlandı")
+        
         # 3D yazıcı optimizasyonları
         _optimize_for_3d_print(obj, wall_thickness, infill_percentage)
         
@@ -390,13 +439,25 @@ def import_model(
         obj.select_set(True)
         context.view_layer.objects.active = obj
         
+        # Objeyi kesinlikle görünür yap
+        obj.hide_set(False)
+        obj.hide_viewport = False
+        obj.hide_render = False
+        
         # Viewport'u güncelle
         bpy.context.view_layer.update()
         
         # Tüm objeleri görünür yap
-        for obj in context.scene.objects:
-            obj.hide_set(False)
-            obj.hide_viewport = False
+        for scene_obj in context.scene.objects:
+            scene_obj.hide_set(False)
+            scene_obj.hide_viewport = False
+        
+        # Model dosyası yolunu konsola yazdır
+        print(f"✅ Model başarıyla import edildi!")
+        print(f"📁 Model dosyası: {model_path}")
+        print(f"📦 Obje adı: {obj.name}")
+        print(f"📍 Obje konumu: {obj.location}")
+        print(f"📏 Obje ölçeği: {obj.scale}")
         
         # Kamerayı modeli gösterecek şekilde ayarla
         if context.scene.camera:
@@ -420,25 +481,29 @@ def import_model(
         try:
             # Yöntem 1: view_selected (daha yaygın)
             bpy.ops.view3d.view_selected()
-        except:
+            print("✅ Viewport modeli gösteriyor (view_selected)")
+        except Exception as e:
+            print(f"⚠️ view_selected başarısız: {e}")
             try:
-                # Yöntem 2: frame_selected (eski sürümler)
-                bpy.ops.view3d.frame_selected()
-            except:
-                try:
-                    # Yöntem 3: view_all
-                    bpy.ops.view3d.view_all()
-                except:
-                    # Yöntem 4: Manuel kamera ayarı
-                    if context.scene.camera:
-                        # Modelin merkezini bul
-                        bbox = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
-                        center = sum(bbox, Vector()) / len(bbox)
-                        # Kamerayı modele doğru çevir
-                        camera = context.scene.camera
-                        camera.location = center + Vector((5, -5, 3))
+                # Yöntem 2: view_all
+                bpy.ops.view3d.view_all()
+                print("✅ Viewport tüm objeleri gösteriyor (view_all)")
+            except Exception as e2:
+                print(f"⚠️ view_all başarısız: {e2}")
+                # Yöntem 3: Manuel viewport ayarı
+                for area in context.screen.areas:
+                    if area.type == 'VIEW_3D':
+                        for space in area.spaces:
+                            if space.type == 'VIEW_3D':
+                                # Viewport'u objeye odakla
+                                if obj.bound_box:
+                                    bbox = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
+                                    center = sum(bbox, Vector()) / len(bbox)
+                                    # Viewport kamerasını ayarla
+                                    space.region_3d.view_location = center
+                                    print("✅ Viewport manuel olarak ayarlandı")
         
-        # Viewport'u yenile
+        # Viewport'u zorla yenile
         for area in context.screen.areas:
             if area.type == 'VIEW_3D':
                 area.tag_redraw()
@@ -446,6 +511,27 @@ def import_model(
                 for space in area.spaces:
                     if space.type == 'VIEW_3D':
                         space.region_3d.update()
+        
+        # Objenin görünür olduğunu doğrula
+        if obj.hide_viewport:
+            print("⚠️ UYARI: Obje hala gizli! Manuel olarak görünür yapılıyor...")
+            obj.hide_viewport = False
+            obj.hide_set(False)
+        
+        # Material'ların görünür olduğundan emin ol
+        for mat_slot in obj.material_slots:
+            if mat_slot.material:
+                mat_slot.material.use_backface_culling = False
+                # Alpha blend mode'u kontrol et
+                if hasattr(mat_slot.material, 'blend_method'):
+                    mat_slot.material.blend_method = 'OPAQUE'  # Şeffaflığı kapat
+                print(f"✅ Material ayarlandı: {mat_slot.material.name}")
+        
+        # Mesh'i güncelle
+        obj.data.update()
+        
+        print(f"👁️ Obje görünürlük durumu: hide_viewport={obj.hide_viewport}, hide_set={obj.hide_get()}")
+        print(f"📦 Material sayısı: {len(obj.data.materials)}")
         
     except Exception as e:
         raise Exception(f"Model import hatası: {str(e)}")

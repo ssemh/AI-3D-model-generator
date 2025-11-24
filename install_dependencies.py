@@ -20,3 +20,4 @@ subprocess.call([python_exe, "-m", "pip", "install", "requests>=2.31.0"])
 
 print("Bağımlılıklar başarıyla yüklendi!")
 
+

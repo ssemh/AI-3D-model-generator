@@ -132,7 +132,25 @@ class AI3D_OT_GenerateModel(Operator):
                     settings.generate_support
                 )
             
-            self.report({'INFO'}, "Model başarıyla oluşturuldu!")
+            # Model dosyası yolunu mesajda göster
+            import os
+            if settings.api_provider == "tripo":
+                # Model dosyası yolunu bul (tripo_ai'den dönen path)
+                model_path = tripo_ai.generate_3d_model.__defaults__ if hasattr(tripo_ai.generate_3d_model, '__defaults__') else None
+                # Bu bilgiyi konsoldan almak daha iyi, şimdilik genel mesaj
+                self.report({'INFO'}, f"Model başarıyla oluşturuldu! Dosya geçici klasörde kaydedildi.")
+            else:
+                self.report({'INFO'}, "Model başarıyla oluşturuldu!")
+            
+            # Konsolda model dosyası yolunu göster
+            print("\n" + "="*50)
+            print("✅ MODEL BAŞARIYLA OLUŞTURULDU!")
+            print("="*50)
+            print("💡 İpucu: Model dosyası geçici klasörde kaydedildi.")
+            print("   Windows: C:\\Users\\[KullanıcıAdı]\\AppData\\Local\\Temp\\")
+            print("   Dosya adı: tripo_model_*.obj veya tripo_model_*.glb")
+            print("="*50 + "\n")
+            
             return {'FINISHED'}
             
         except Exception as e:

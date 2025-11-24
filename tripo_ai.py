@@ -222,7 +222,7 @@ Alternatif: Tripo AI yerine Gemini veya OpenAI kullanabilirsiniz (basit şekille
             raise
         raise Exception(f"Task oluşturma hatası: {str(e)}")
 
-def _wait_for_completion(api_key: str, task_id: str, max_wait: int = 300) -> Optional[str]:
+def _wait_for_completion(api_key: str, task_id: str, max_wait: int = 900) -> Optional[str]:
     """Task'ın tamamlanmasını bekler ve model URL'sini döndürür"""
     
     headers = {
@@ -230,7 +230,7 @@ def _wait_for_completion(api_key: str, task_id: str, max_wait: int = 300) -> Opt
     }
     
     start_time = time.time()
-    check_interval = 3  # İlk kontrollerde daha sık kontrol et
+    check_interval = 5  # 5 saniyede bir kontrol et
     
     # Tripo AI v2 API - task durumu kontrol endpoint'leri
     endpoints = [
@@ -238,6 +238,9 @@ def _wait_for_completion(api_key: str, task_id: str, max_wait: int = 300) -> Opt
         f"https://api.tripo3d.ai/v1/tasks/{task_id}",
         f"https://api.tripo3d.ai/v1/generate/{task_id}",
     ]
+    
+    last_status = None
+    last_result = None
     
     while time.time() - start_time < max_wait:
         for endpoint in endpoints:
@@ -250,19 +253,79 @@ def _wait_for_completion(api_key: str, task_id: str, max_wait: int = 300) -> Opt
                 
                 if response.status_code == 200:
                     result = response.json()
+                    last_result = result
                     
-                    # Debug: Tüm yanıtı yazdır
-                    print(f"Task durumu yanıtı: {json.dumps(result, indent=2)[:500]}")
+                    # Debug: Tüm yanıtı yazdır (her zaman - sorun tespiti için)
+                    elapsed = int(time.time() - start_time)
+                    if elapsed == 0 or elapsed % 20 == 0:
+                        print(f"\n📊 Task durumu yanıtı (tam) - {elapsed}s:")
+                        print(json.dumps(result, indent=2))
                     
-                    # Farklı status field isimlerini kontrol et
+                    # Farklı status field isimlerini kontrol et - önce basit field'ları dene
                     status = (result.get("status") or 
                              result.get("state") or 
                              result.get("task_status") or
-                             result.get("data", {}).get("status"))
+                             result.get("taskState") or
+                             result.get("Status") or
+                             result.get("State"))
                     
-                    print(f"Task durumu: {status}")
+                    # Eğer üst seviyede yoksa, nested field'ları kontrol et
+                    if not status:
+                        # data içinde
+                        if "data" in result and isinstance(result["data"], dict):
+                            status = (result["data"].get("status") or 
+                                     result["data"].get("state") or
+                                     result["data"].get("task_status"))
+                        
+                        # result içinde
+                        if not status and "result" in result and isinstance(result["result"], dict):
+                            status = (result["result"].get("status") or 
+                                     result["result"].get("state") or
+                                     result["result"].get("task_status"))
+                        
+                        # task içinde
+                        if not status and "task" in result and isinstance(result["task"], dict):
+                            status = (result["task"].get("status") or 
+                                     result["task"].get("state"))
                     
-                    if status in ["completed", "success", "done", "SUCCESS", "COMPLETED"]:
+                    # Hala bulunamazsa, tüm yanıtı string olarak kontrol et
+                    if not status:
+                        result_str = json.dumps(result).lower()
+                        if "success" in result_str:
+                            status = "success"
+                            print("✅ 'success' string'i yanıtta bulundu!")
+                        elif "completed" in result_str:
+                            status = "completed"
+                        elif "failed" in result_str:
+                            status = "failed"
+                    
+                    # Status değerini normalize et (büyük/küçük harf duyarsız)
+                    if status:
+                        status_lower = str(status).lower().strip()
+                    else:
+                        status_lower = None
+                    
+                    if status != last_status:
+                        print(f"🔄 Task durumu değişti: {last_status} -> {status}")
+                        last_status = status
+                    
+                    # Tamamlanmış durumları kontrol et - "success" öncelikli
+                    completed_statuses = ["success", "completed", "done", "finished", "ready", "succeeded"]
+                    is_completed = False
+                    
+                    if status:
+                        status_str = str(status).lower().strip()
+                        is_completed = (status_str in [s.lower() for s in completed_statuses] or 
+                                       status in ["SUCCESS", "COMPLETED", "DONE", "FINISHED", "READY", "SUCCEEDED"])
+                    
+                    # Eğer status bulunamadıysa ama yanıtta "success" varsa, tamamlanmış say
+                    if not status and "success" in json.dumps(result).lower():
+                        is_completed = True
+                        status = "success"
+                        print("✅ Status bulunamadı ama yanıtta 'success' var, tamamlanmış sayılıyor")
+                    
+                    if is_completed:
+                        print(f"✅✅✅ TASK TAMAMLANDI! Status: {status}")
                         # Farklı URL field isimlerini kontrol et
                         model_url = (result.get("model_url") or 
                                    result.get("download_url") or 
@@ -270,12 +333,67 @@ def _wait_for_completion(api_key: str, task_id: str, max_wait: int = 300) -> Opt
                                    result.get("result_url") or
                                    result.get("data", {}).get("model_url") or
                                    result.get("data", {}).get("download_url") or
-                                   result.get("result", {}).get("model_url"))
+                                   result.get("result", {}).get("model_url") or
+                                   result.get("result", {}).get("file_url") or
+                                   result.get("result", {}).get("file_path"))
                         
                         if model_url:
-                            print(f"Model URL/Path bulundu: {model_url}")
-                            # URL veya dosya yolu olabilir, her ikisini de destekle
-                            return model_url
+                            print(f"✅ Model URL/Path bulundu: {model_url}")
+                            # URL formatını kontrol et
+                            if isinstance(model_url, str):
+                                # URL veya dosya yolu olabilir, her ikisini de destekle
+                                return model_url
+                            else:
+                                print(f"⚠️ Model URL beklenmeyen format: {type(model_url)}")
+                                print(f"   Değer: {model_url}")
+                        
+                        # Model URL yoksa, result içinde model data olabilir
+                        print("🔍 Model URL bulunamadı, result içeriğini kontrol ediliyor...")
+                        print(f"   Result keys: {list(result.keys())}")
+                        
+                        # Tüm nested field'ları kontrol et - daha agresif arama
+                        def find_url_in_dict(d, depth=0, path=""):
+                            """Recursive olarak URL field'ını bul"""
+                            if depth > 5:  # Daha derin arama
+                                return None
+                            if isinstance(d, dict):
+                                # URL içeren field'ları kontrol et
+                                for key, value in d.items():
+                                    key_lower = key.lower()
+                                    # URL içeren tüm field'ları kontrol et
+                                    if any(url_word in key_lower for url_word in ["url", "path", "file", "download", "model", "link", "href", "src"]):
+                                        if isinstance(value, str) and value.strip():
+                                            # HTTP URL veya dosya yolu kontrolü
+                                            if (value.startswith(("http://", "https://")) or 
+                                                value.endswith((".obj", ".glb", ".stl", ".fbx", ".zip")) or
+                                                "/" in value or "\\" in value):
+                                                print(f"   ✅ URL bulundu: {path}.{key} = {value[:100]}")
+                                                return value
+                                    # Nested dict'lerde ara
+                                    if isinstance(value, (dict, list)):
+                                        found = find_url_in_dict(value, depth+1, f"{path}.{key}" if path else key)
+                                        if found:
+                                            return found
+                            elif isinstance(d, list):
+                                for i, item in enumerate(d):
+                                    if isinstance(item, (dict, list)):
+                                        found = find_url_in_dict(item, depth+1, f"{path}[{i}]")
+                                        if found:
+                                            return found
+                            return None
+                        
+                        print("🔍 Recursive URL araması başlatılıyor...")
+                        found_url = find_url_in_dict(result)
+                        if found_url:
+                            print(f"✅✅✅ Recursive arama ile URL bulundu: {found_url}")
+                            return found_url
+                        else:
+                            print("❌ Recursive aramada URL bulunamadı")
+                        
+                        if "result" in result:
+                            print(f"   Result içeriği: {list(result['result'].keys()) if isinstance(result['result'], dict) else type(result['result'])}")
+                        if "data" in result:
+                            print(f"   Data içeriği: {list(result['data'].keys()) if isinstance(result['data'], dict) else type(result['data'])}")
                         else:
                             # URL yoksa, model data içinde olabilir veya farklı bir field'da
                             print("Model URL bulunamadı, alternatif field'lar kontrol ediliyor...")
@@ -307,22 +425,39 @@ def _wait_for_completion(api_key: str, task_id: str, max_wait: int = 300) -> Opt
                         raise Exception(f"Model oluşturma başarısız: {error_msg}")
                     
                     # "processing", "pending", "running" durumlarında devam et
-                    print(f"Task hala işleniyor... Durum: {status}")
-                    break  # Başarılı bir yanıt aldık, diğer endpoint'leri deneme
+                    processing_statuses = ["processing", "pending", "running", "in_progress", "queued", "waiting"]
+                    if status_lower in [s.lower() for s in processing_statuses] or status in ["PROCESSING", "PENDING", "RUNNING"]:
+                        elapsed = int(time.time() - start_time)
+                        if elapsed % 15 == 0:  # Her 15 saniyede bir durum yazdır
+                            print(f"⏳ Task hala işleniyor... Durum: {status} ({elapsed}s)")
+                        break  # Başarılı bir yanıt aldık, diğer endpoint'leri deneme
+                    else:
+                        # Bilinmeyen durum
+                        elapsed = int(time.time() - start_time)
+                        print(f"⚠️ Bilinmeyen task durumu: {status} (Yanıt: {result})")
+                        if elapsed % 30 == 0:  # Her 30 saniyede bir tekrar dene
+                            break
                 
-            except requests.exceptions.RequestException:
+            except requests.exceptions.RequestException as e:
+                print(f"⚠️ Endpoint hatası {endpoint}: {str(e)}")
                 continue  # Bu endpoint başarısız, diğerini dene
         
-        # İlerleme mesajı için (opsiyonel)
+        # İlerleme mesajı
         elapsed = int(time.time() - start_time)
-        if elapsed % 10 == 0:  # Her 10 saniyede bir
-            print(f"Model oluşturuluyor... ({elapsed}s)")
+        if elapsed % 30 == 0:  # Her 30 saniyede bir
+            print(f"⏱️ Model oluşturuluyor... ({elapsed}/{max_wait}s)")
         
         time.sleep(check_interval)
-        if elapsed > 30:  # 30 saniye sonra kontrol aralığını artır
-            check_interval = 5
     
-    raise Exception(f"Model oluşturma zaman aşımına uğradı ({max_wait} saniye)")
+    # Zaman aşımı - son durumu göster
+    print(f"\n❌ Zaman aşımı! Son durum:")
+    if last_result:
+        print(json.dumps(last_result, indent=2)[:500])
+    print(f"💡 İpucu: Tripo AI sitesinde model başarılı görünüyorsa, task_id ile manuel kontrol edin:")
+    print(f"   Task ID: {task_id}")
+    print(f"   Endpoint: https://api.tripo3d.ai/v2/openapi/task/{task_id}")
+    
+    raise Exception(f"Model oluşturma zaman aşımına uğradı ({max_wait} saniye). Task ID: {task_id}. Tripo AI sitesinde kontrol edin.")
 
 def _save_model_data(result: dict, task_id: str) -> str:
     """Model data'yı geçici dosyaya kaydeder"""
@@ -345,8 +480,13 @@ def _download_model(model_url: str, output_format: str) -> str:
     """Model dosyasını indirir ve geçici bir yere kaydeder"""
     
     try:
+        print(f"📥 Model indiriliyor: {model_url}")
         response = requests.get(model_url, timeout=120, stream=True)
         response.raise_for_status()
+        
+        # Content-Type kontrolü
+        content_type = response.headers.get('Content-Type', '')
+        print(f"📋 Content-Type: {content_type}")
         
         # Geçici dosya oluştur
         temp_dir = tempfile.gettempdir()
@@ -360,13 +500,28 @@ def _download_model(model_url: str, output_format: str) -> str:
                     f.write(chunk)
                     total_size += len(chunk)
         
+        print(f"📦 İndirilen dosya boyutu: {total_size} byte ({total_size/1024:.2f} KB)")
+        
         # Dosya çok küçükse hata olabilir
         if total_size < 100:  # 100 byte'dan küçükse muhtemelen hata mesajı
             with open(temp_file, 'r', encoding='utf-8', errors='ignore') as f:
                 content = f.read()
+                print(f"⚠️ Dosya içeriği (ilk 500 karakter): {content[:500]}")
                 if 'error' in content.lower() or 'not found' in content.lower():
                     raise Exception(f"Model dosyası bulunamadı: {content[:200]}")
+                else:
+                    raise Exception(f"Model dosyası çok küçük ({total_size} byte). Muhtemelen boş veya hatalı.")
         
+        # Dosya boyutunu kontrol et (OBJ dosyaları genellikle en az birkaç KB olmalı)
+        if total_size < 1024:  # 1 KB'dan küçükse şüpheli
+            print(f"⚠️ UYARI: Dosya boyutu çok küçük ({total_size} byte). Model eksik olabilir.")
+            # Dosya içeriğini kontrol et
+            with open(temp_file, 'r', encoding='utf-8', errors='ignore') as f:
+                content = f.read(1000)  # İlk 1000 karakteri oku
+                if not content.strip() or len(content.strip()) < 10:
+                    raise Exception(f"Model dosyası boş görünüyor. Dosya boyutu: {total_size} byte")
+        
+        print(f"✅ Model başarıyla indirildi: {temp_file}")
         return temp_file
         
     except requests.exceptions.RequestException as e:
